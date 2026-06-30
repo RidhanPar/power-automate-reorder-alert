@@ -1,0 +1,122 @@
+{
+  "comment": "Logical structure of the Low Stock Reorder Alert flow. This mirrors the Power Automate (Logic Apps) definition language so it reads like a real export. Names in angle brackets are placeholders you set in the web UI.",
+  "definition": {
+    "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+    "contentVersion": "1.0.0.0",
+    "parameters": {
+      "$connections": {
+        "type": "Object",
+        "defaultValue": {}
+      }
+    },
+    "triggers": {
+      "When_an_item_is_created": {
+        "type": "OpenApiConnection",
+        "description": "Fires once for each new row added to the Stock Intake list.",
+        "inputs": {
+          "host": {
+            "connectionName": "shared_sharepointonline",
+            "operationId": "GetOnNewItems",
+            "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline"
+          },
+          "parameters": {
+            "dataset": "https://<your-tenant>.sharepoint.com/sites/<your-site>",
+            "table": "<Stock Intake list GUID>"
+          }
+        },
+        "recurrence": {
+          "frequency": "Minute",
+          "interval": 1
+        }
+      }
+    },
+    "actions": {
+      "Condition_stock_is_low": {
+        "type": "If",
+        "description": "True when quantity on hand is at or below the reorder threshold.",
+        "expression": {
+          "lessOrEquals": [
+            "@triggerOutputs()?['body/QuantityOnHand']",
+            "@triggerOutputs()?['body/ReorderThreshold']"
+          ]
+        },
+        "actions": {
+          "Compose_shortfall": {
+            "type": "Compose",
+            "description": "Reorder threshold minus quantity on hand.",
+            "inputs": "@sub(triggerOutputs()?['body/ReorderThreshold'], triggerOutputs()?['body/QuantityOnHand'])"
+          },
+          "Create_reorder_request": {
+            "type": "OpenApiConnection",
+            "runAfter": {
+              "Compose_shortfall": [ "Succeeded" ]
+            },
+            "description": "Writes one row to the Reorder Requests list with status New.",
+            "inputs": {
+              "host": {
+                "connectionName": "shared_sharepointonline",
+                "operationId": "PostItem",
+                "apiId": "/providers/Microsoft.PowerApps/apis/shared_sharepointonline"
+              },
+              "parameters": {
+                "dataset": "https://<your-tenant>.sharepoint.com/sites/<your-site>",
+                "table": "<Reorder Requests list GUID>",
+                "item/Title": "@triggerOutputs()?['body/Title']",
+                "item/ProductName": "@triggerOutputs()?['body/ProductName']",
+                "item/QuantityOnHand": "@triggerOutputs()?['body/QuantityOnHand']",
+                "item/ReorderThreshold": "@triggerOutputs()?['body/ReorderThreshold']",
+                "item/ShortfallQty": "@outputs('Compose_shortfall')",
+                "item/Status/Value": "New",
+                "item/SourceItemId": "@triggerOutputs()?['body/ID']"
+              }
+            }
+          },
+          "Post_message_in_Teams": {
+            "type": "OpenApiConnection",
+            "runAfter": {
+              "Create_reorder_request": [ "Succeeded" ]
+            },
+            "description": "Notifies the purchasing channel.",
+            "inputs": {
+              "host": {
+                "connectionName": "shared_teams",
+                "operationId": "PostMessageToChannelV3",
+                "apiId": "/providers/Microsoft.PowerApps/apis/shared_teams"
+              },
+              "parameters": {
+                "poster": "Flow bot",
+                "location": "Channel",
+                "team": "<Purchasing team GUID>",
+                "channel": "<Purchasing channel GUID>",
+                "messageBody": "Low stock: @{triggerOutputs()?['body/Title']} (@{triggerOutputs()?['body/ProductName']}). On hand @{triggerOutputs()?['body/QuantityOnHand']}, threshold @{triggerOutputs()?['body/ReorderThreshold']}, shortfall @{outputs('Compose_shortfall')}. Reorder request raised."
+              }
+            }
+          },
+          "Send_email_to_purchasing": {
+            "type": "OpenApiConnection",
+            "runAfter": {
+              "Post_message_in_Teams": [ "Succeeded" ]
+            },
+            "description": "Emails the purchasing mailbox.",
+            "inputs": {
+              "host": {
+                "connectionName": "shared_office365",
+                "operationId": "SendEmailV2",
+                "apiId": "/providers/Microsoft.PowerApps/apis/shared_office365"
+              },
+              "parameters": {
+                "emailMessage/To": "purchasing@<your-tenant>.com",
+                "emailMessage/Subject": "Reorder needed: @{triggerOutputs()?['body/Title']}",
+                "emailMessage/Body": "<p>Item @{triggerOutputs()?['body/Title']} (@{triggerOutputs()?['body/ProductName']}) is at or below its reorder point.</p><p>On hand: @{triggerOutputs()?['body/QuantityOnHand']}<br>Threshold: @{triggerOutputs()?['body/ReorderThreshold']}<br>Shortfall: @{outputs('Compose_shortfall')}<br>Warehouse: @{triggerOutputs()?['body/Warehouse']}</p><p>A reorder request has been raised in the Reorder Requests list.</p>"
+              }
+            }
+          }
+        },
+        "else": {
+          "actions": {}
+        },
+        "runAfter": {}
+      }
+    }
+  }
+}
